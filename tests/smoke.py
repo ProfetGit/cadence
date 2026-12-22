@@ -126,6 +126,14 @@ def js(code):
     return out[0] if out else None
 
 
+def until(fn, ms=5000):
+    """A page that isn't on screen reports only about once a second, so wait for the change instead of a fixed time."""
+    end = time.monotonic() + ms / 1000
+    while not fn() and time.monotonic() < end:
+        spin(30)
+    return fn()
+
+
 def js_on(pg, code):
     out = []
     pg.runJavaScript(code, out.append)
@@ -140,7 +148,7 @@ check("duration read", pl.duration == 200)
 check("starts paused", not pl.playing)
 pl.toggle()
 spin(900)
-check("play command reaches page and state returns", js("paused") is False and pl.playing)
+check("play command reaches page and state returns", js("paused") is False and until(lambda: pl.playing))
 pl.toggle_shuffle()
 spin(900)
 check("shuffle command reaches page", js("document.querySelector('ytmusic-player-bar').hasAttribute('shuffle-on')") is True)
@@ -152,8 +160,7 @@ pl.cycle_repeat()
 spin(900)
 check("repeat command reaches page", js("document.querySelector('ytmusic-player-bar').getAttribute('repeat-mode')") == "ALL")
 page.runJavaScript("document.querySelector('ytmusic-player-bar').setAttribute('repeat-mode','ONE')")
-spin(900)
-check("page-side repeat change reaches model", pl.repeat == "ONE", pl.repeat)
+check("page-side repeat change reaches model", until(lambda: pl.repeat == "ONE"), pl.repeat)
 pl.toggle_like()
 spin(900)
 check("like command reaches page", js("document.getElementById('like-button-renderer').getAttribute('like-status')") == "LIKE")
