@@ -21,8 +21,36 @@ class DBusFail(Exception):
         self.message = message
 
 
+_bus = None
+
+
 def session_bus():
-    return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    global _bus
+    if _bus is None or _bus.is_closed():
+        _bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    return _bus
+
+
+def _daemon(method, args, reply):
+    return session_bus().call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method, args,
+        GLib.VariantType(reply), Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+
+
+def request_name(name) -> bool:
+    """Atomically claim a bus name. True if this process owns it afterwards."""
+    return _daemon("RequestName", Variant("(su)", (name, 4)), "(u)") in (1, 4)
+
+
+def name_has_owner(name) -> bool:
+    try:
+        return bool(_daemon("NameHasOwner", Variant("(s)", (name,)), "(b)"))
+    except GLib.Error:
+        return False
+
+
+def remote_error(e) -> str:
+    return (Gio.DBusError.get_remote_error(e) or "") if isinstance(e, GLib.Error) else ""
 
 
 class Exported:

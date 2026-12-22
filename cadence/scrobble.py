@@ -27,6 +27,8 @@ class Scrobbler(QObject):
         self._submitted = False
         self._last_pos = 0.0
         self._backlog = []
+        self._sending = False
+        self._vid = ""
         self.status = "idle"
         player.trackChanged.connect(self._new_track)
         self._tick = QTimer(self)
@@ -63,12 +65,13 @@ class Scrobbler(QObject):
         if self.p.is_ad or not self.p.title:
             self._meta = None
             return
+        self._vid = self.p.video_id
         self._meta = self._track_meta()
         self._started = int(time.time())
         self._played = 0.0
         self._submitted = False
         self._last_pos = 0.0
-        if self.enabled():
+        if self.enabled() and self.p.artist:
             self._post("playing_now", [{"track_metadata": self._meta}])
 
     def _on_tick(self):
@@ -84,14 +87,17 @@ class Scrobbler(QObject):
         d = self.p.duration
         if not self._submitted and d >= 30 and self._played >= min(d / 2, 240):
             self._submitted = True
-            if self.enabled():
+            if self._vid == self.p.video_id:
+                self._meta = self._track_meta()  # length and artist can arrive after the title
+            if self.enabled() and self._meta["artist_name"]:
                 item = {"listened_at": self._started, "track_metadata": self._meta}
                 self._backlog.append(item)
                 self._flush_backlog()
 
     def _flush_backlog(self):
-        if not self._backlog or not self.enabled():
+        if self._sending or not self._backlog or not self.enabled():
             return
+        self._sending = True
         batch = self._backlog[:20]
         self._post("import" if len(batch) > 1 else "single", batch, batch)
 
@@ -111,6 +117,7 @@ class Scrobbler(QObject):
         reply.deleteLater()
         ok = status == 200
         if kind != "playing_now":
+            self._sending = False
             if ok:
                 self._backlog = [x for x in self._backlog if x not in (batch or [])]
             elif status in (400, 401):

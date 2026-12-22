@@ -46,7 +46,8 @@ class Tray(QSystemTrayIcon):
             line = "%s — %s" % (p.display_title, p.artist) if p.artist else p.display_title
         else:
             line = "Nothing playing"
-        self.now.setText(line[:70])
+        short = line if len(line) <= 70 else line[:69] + "…"
+        self.now.setText(short.replace("&", "&&"))
         self.setToolTip(line)
         self.a_play.setText("Pause" if p.playing else "Play")
         self.a_play.setIcon(themed("media-playback-pause" if p.playing else "media-playback-start"))

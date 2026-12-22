@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -9,13 +10,25 @@ from PyQt6.QtWidgets import (
 
 from .. import paths
 
+log = logging.getLogger("cadence.settings")
+IN_FLATPAK = bool(os.environ.get("FLATPAK_ID"))
+
 
 def _autostart_file() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return base / "autostart" / "cadence.desktop"
 
 
-def set_autostart(on: bool):
+def autostart_enabled() -> bool:
+    """The file is the truth: the entry can also be removed in the desktop's own autostart settings."""
+    try:
+        text = _autostart_file().read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return False
+    return "hidden=true" not in text.replace(" ", "").splitlines()
+
+
+def set_autostart(on: bool, hidden: bool = True):
     f = _autostart_file()
     if not on:
         try:
@@ -27,7 +40,7 @@ def set_autostart(on: bool):
     exe = shutil.which("cadence-music") or shutil.which("cadence") or str(Path.home() / ".local/bin/cadence")
     f.write_text(
         "[Desktop Entry]\nType=Application\nName=Cadence\nComment=YouTube Music for Linux\n"
-        f"Exec={exe} --hidden\nIcon=cadence\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        f"Exec=\"{exe}\"{' --hidden' if hidden else ''}\nIcon=cadence\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     )
 
 
@@ -66,8 +79,18 @@ class SettingsDialog(QDialog):
         w = QWidget()
         f = QVBoxLayout(w)
         f.addWidget(self._bind_check("close_to_tray", "Keep playing in the tray when the window is closed"))
-        f.addWidget(self._bind_check("start_hidden", "Start minimised to the tray"))
-        f.addWidget(self._bind_check("autostart", "Start Cadence when I log in", after=set_autostart))
+        self.s["autostart"] = autostart_enabled()
+        auto = self._bind_check("autostart", "Start Cadence when I log in", after=lambda _: self._write_autostart())
+        quiet = self._bind_check("start_hidden", "…in the tray, without opening the window",
+                                 tip="Only for the start at login. Opening Cadence yourself always shows the window.",
+                                 after=lambda _: self._write_autostart())
+        quiet.setEnabled(auto.isChecked())
+        auto.toggled.connect(quiet.setEnabled)
+        if IN_FLATPAK:
+            auto.setEnabled(False)
+            auto.setToolTip("In the Flatpak version, add Cadence in your desktop's own autostart settings.")
+        f.addWidget(auto)
+        f.addWidget(quiet)
         f.addWidget(self._bind_check("restore_last", "Reopen the page I was on"))
         f.addWidget(self._bind_check("resume_playing", "Let YouTube Music resume playing by itself when Cadence starts"))
         f.addWidget(self._bind_check("notifications", "Show a notification when the track changes"))
@@ -83,6 +106,15 @@ class SettingsDialog(QDialog):
         f.addStretch()
         return w
 
+    def _write_autostart(self):
+        if IN_FLATPAK:
+            return
+        try:
+            set_autostart(self.s["autostart"], self.s["start_hidden"])
+        except OSError as e:
+            log.warning("could not write the autostart entry: %s", e)
+            QMessageBox.warning(self, "Autostart", "Couldn't change the autostart entry.\n\n%s" % e)
+
     def _appearance(self):
         w = QWidget()
         f = QVBoxLayout(w)
@@ -95,7 +127,7 @@ class SettingsDialog(QDialog):
                                      after=lambda v: self.app.refresh_accent()))
         form = QFormLayout()
         zoom = QDoubleSpinBox()
-        zoom.setRange(0.5, 2.5)
+        zoom.setRange(0.5, 3.0)
         zoom.setSingleStep(0.1)
         zoom.setValue(self.s["zoom"])
         zoom.valueChanged.connect(lambda v: self.app.set_zoom(v))
@@ -138,14 +170,21 @@ class SettingsDialog(QDialog):
         for text, fn in (
             ("Open config folder", lambda: self.app.open_path(paths.CONFIG)),
             ("Open log file", lambda: self.app.open_path(paths.LOG_FILE)),
-            ("Clear web cache", self.app.clear_cache),
+            ("Clear web cache", self._clear_cache),
             ("Sign out and clear cookies…", self._sign_out),
         ):
             b = QPushButton(text)
-            b.clicked.connect(fn)
+            b.clicked.connect(lambda _=False, fn=fn: fn())
             f.addWidget(b)
+            if fn == self._clear_cache:
+                self._cache_btn = b
         f.addStretch()
         return w
+
+    def _clear_cache(self):
+        self.app.clear_cache()
+        self._cache_btn.setText("Web cache cleared")
+        self._cache_btn.setEnabled(False)
 
     def _sign_out(self):
         r = QMessageBox.question(

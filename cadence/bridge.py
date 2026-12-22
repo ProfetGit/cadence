@@ -30,6 +30,8 @@ class Bridge(QObject):
     """
 
     connectedChanged = pyqtSignal(bool)
+    userInput = pyqtSignal()
+    stalled = pyqtSignal()
 
     def __init__(self, page, player: Player, settings, parent=None):
         super().__init__(parent)
@@ -41,7 +43,14 @@ class Bridge(QObject):
         self._channel = QWebChannel(self)
         self._channel.registerObject("cadence", self)
         page.setWebChannel(self._channel, QWebEngineScript.ScriptWorldId.MainWorld)
+        self._stalled = False
+        self._js = (JS_DIR / "bridge.js").read_text(encoding="utf-8")
         self._install_script()
+        self._vol_timer = QTimer(self)
+        self._vol_timer.setSingleShot(True)
+        self._vol_timer.setInterval(500)
+        self._vol_timer.timeout.connect(self._install_script)
+        settings.changed.connect(lambda k: self._vol_timer.start() if k == "volume_level" else None)
         player.command.connect(self.run)
         self._watch = QTimer(self)
         self._watch.setInterval(4000)
@@ -52,16 +61,18 @@ class Bridge(QObject):
         qwc = _read_qrc(":/qtwebchannel/qwebchannel.js")
         if not qwc:
             log.error("qwebchannel.js not found in resources; bridge disabled")
-        bridge = (JS_DIR / "bridge.js").read_text(encoding="utf-8")
         s = QWebEngineScript()
         s.setName("cadence-bridge")
         s.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
         s.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
         s.setRunsOnSubFrames(False)
-        vol = self._settings["volume"]
+        vol = self._settings["volume_level"]
         pre = "window.__CADENCE_VOLUME = %s;\n" % (("%.3f" % vol) if vol >= 0 else "null")
-        s.setSourceCode(pre + qwc + "\n" + bridge)
-        self._page.scripts().insert(s)
+        s.setSourceCode(pre + qwc + "\n" + self._js)
+        scripts = self._page.scripts()
+        for old in scripts.find("cadence-bridge"):
+            scripts.remove(old)
+        scripts.insert(s)
 
     @pyqtSlot(str)
     def report(self, payload):
@@ -74,6 +85,9 @@ class Bridge(QObject):
         if not isinstance(msg, dict):
             return
         self._last_msg = time.monotonic()
+        if self._stalled:
+            self._stalled = False
+            self.connectedChanged.emit(True)
         if not self._connected:
             self._connected = True
             self.connectedChanged.emit(True)
@@ -84,6 +98,10 @@ class Bridge(QObject):
             self._player.apply_position(msg.get("p"))
         elif t == "seeked":
             self._player.apply_position(msg.get("p"), seeked=True)
+        elif t == "input":
+            self.userInput.emit()
+        elif t == "volume":
+            self._player.adopt_volume(msg.get("v"))
         elif t == "error":
             log.warning("page script error: %s", str(msg.get("m"))[:200])
 
@@ -101,12 +119,20 @@ class Bridge(QObject):
 
     def page_loaded(self):
         self._connected = False
+        self._stalled = False
         self._last_msg = 0.0
+        self._player.reset()
 
     def _check(self):
         url = self._page.url()
         if url.host() != "music.youtube.com":
             return
-        if self._connected and time.monotonic() - self._last_msg > 30:
-            pass
+        silent = time.monotonic() - self._last_msg
+        if self._connected and self._player.playing and not self._stalled:
+            if silent > 60:
+                self._stalled = True
+                log.warning("page silent for %.0fs while playing", silent)
+                self.stalled.emit()
+            elif silent > 15:
+                self.run("sync")
         self._player.connected = self._connected

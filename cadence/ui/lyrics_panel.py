@@ -62,7 +62,7 @@ class LyricsPanel(QWidget):
         self._times = []
         self._synced = False
         self._state = "message"
-        self._message = ""
+        self._message = "Play something to see its lyrics."
         self._accent = QColor("#c9c9c9")
         self._offset = 0.0
         self._manual_until = 0.0
@@ -278,7 +278,7 @@ class LyricsPanel(QWidget):
         self._last = now
         moving = self._step(now, dt)
         self.update()
-        if not moving and not self.p.playing:
+        if not moving and not (self.p.playing and self._synced and self._state == "lyrics"):
             self._timer.stop()
 
     def _step(self, now, dt):

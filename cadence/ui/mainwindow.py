@@ -1,5 +1,7 @@
-from PyQt6.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QRect, Qt, QUrl, QVariantAnimation
-from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+import html
+
+from PyQt6.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QRect, Qt, QTimer, QUrl, QVariantAnimation
+from PyQt6.QtGui import QAction, QColor, QKeySequence, QPainter, QShortcut
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMenu, QVBoxLayout, QWidget
 
@@ -13,9 +15,41 @@ from .widgets import glyph_icon, themed
 ERROR_HTML = """<!doctype html><meta charset=utf-8><body style="margin:0;height:100vh;display:flex;align-items:center;
 justify-content:center;background:#0f0f0f;color:#cfcfcf;font:15px system-ui,sans-serif;text-align:center">
 <div><div style="font-size:44px;opacity:.5">&#9835;</div><h2 style="font-weight:600;margin:.2em 0">Can't reach YouTube Music</h2>
-<p style="opacity:.6;margin:0 0 1.4em">%s</p>
+<p style="opacity:.6;margin:0 0 1.4em">%s<br>Cadence keeps trying by itself.</p>
 <a href="https://music.youtube.com/" style="color:#0f0f0f;background:#d6d6d6;padding:.6em 1.4em;border-radius:99px;
-text-decoration:none;font-weight:600">Try again</a></div></body>"""
+text-decoration:none;font-weight:600">Try now</a></div></body>"""
+
+
+class LoadBar(QWidget):
+    """Thin line across the top of the page while it loads, so a slow start doesn't look like a dead window."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._v = 0
+        self._accent = QColor("#c9c9c9")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._hide = QTimer(self)
+        self._hide.setSingleShot(True)
+        self._hide.setInterval(250)
+        self._hide.timeout.connect(self.hide)
+        self.hide()
+
+    def set_accent(self, c):
+        self._accent = QColor(c)
+        self.update()
+
+    def set_progress(self, v):
+        self._v = v
+        if v >= 100:
+            self._hide.start()
+        else:
+            self._hide.stop()
+            self.show()
+            self.raise_()
+        self.update()
+
+    def paintEvent(self, e):
+        QPainter(self).fillRect(0, 0, int(self.width() * max(5, self._v) / 100), self.height(), self._accent)
 
 
 class EdgeGrip(QWidget):
@@ -63,13 +97,18 @@ class MainWindow(QMainWindow):
         hb.addWidget(self.lyrics, 0)
         self.lyrics.setFixedWidth(400)
         self.lyrics.setVisible(False)
+        self.loadbar = LoadBar(self.split)
 
         self.bar = PlayerBar(app.player)
         self.banner = QLabel("")
         self.banner.setWordWrap(True)
         self.banner.setContentsMargins(14, 6, 14, 6)
         self.banner.setStyleSheet("background: palette(highlight); color: palette(highlighted-text);")
+        self.banner.setTextFormat(Qt.TextFormat.PlainText)
         self.banner.hide()
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.timeout.connect(lambda: self.show_banner(""))
 
         self._build_actions()
         self.titlebar = TitleBar(self)
@@ -89,6 +128,7 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         self.bar.setVisible(self.s["native_bar"])
         self._full = False
+        self._was_maximized = False
         self.grips = []
         if self.csd:
             self._build_grips()
@@ -157,12 +197,16 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, e):
         if e.type() == QEvent.Type.WindowStateChange:
+            if self._full and e.oldState() & Qt.WindowState.WindowFullScreen and not self.isFullScreen() \
+                    and not self.isMinimized():
+                QTimer.singleShot(0, lambda: self._set_fullscreen(False))
             self._sync_state()
         super().changeEvent(e)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._place_grips()
+        self.loadbar.setGeometry(0, 0, self.width(), 2)
 
     def _build_menu(self):
         a = self.app
@@ -188,6 +232,7 @@ class MainWindow(QMainWindow):
             s = QShortcut(QKeySequence(keys), self)
             s.setContext(Qt.ShortcutContext.WindowShortcut)
             s.activated.connect(fn)
+            return s
         a, p = self.app, self.app.player
         sc("Alt+Left", self.view.back)
         sc("Alt+Right", self.view.forward)
@@ -208,7 +253,9 @@ class MainWindow(QMainWindow):
         sc("Ctrl+-", lambda: a.set_zoom(self.view.zoomFactor() - 0.1))
         sc("Ctrl+0", lambda: a.set_zoom(1.0))
         sc("Ctrl+B", lambda: a.web_nav(0))
-        sc("Escape", lambda: self.toggle_fullscreen() if self._full else None)
+        # Only while full screen: otherwise it would swallow the Escape that closes the page's own menus.
+        self._esc = sc("Escape", lambda: self._set_fullscreen(False))
+        self._esc.setEnabled(False)
 
     def _wire(self):
         a = self.app
@@ -222,6 +269,8 @@ class MainWindow(QMainWindow):
         pg.loadFinished.connect(lambda *_: self._nav_state())
         pg.fullScreenRequested.connect(self._fullscreen_request)
         pg.loadingChanged.connect(self._loading_changed)
+        pg.loadProgress.connect(self.loadbar.set_progress)
+        pg.loadFinished.connect(lambda *_: self.loadbar.set_progress(100))
         a.player.changed.connect(self._title)
         a.settings.changed.connect(self._setting_changed)
 
@@ -239,8 +288,12 @@ class MainWindow(QMainWindow):
         from PyQt6.QtWebEngineCore import QWebEngineLoadingInfo as L
         if info.status() == L.LoadStatus.LoadFailedStatus and info.errorDomain() in (
                 L.ErrorDomain.ConnectionErrorDomain, L.ErrorDomain.DnsErrorDomain, L.ErrorDomain.CertificateErrorDomain,
-                L.ErrorDomain.InternalErrorDomain):
-            self.app.page.setHtml(ERROR_HTML % (info.errorString() or "Check your connection."), QUrl("about:blank"))
+                L.ErrorDomain.InternalErrorDomain) and info.errorCode() != -3:  # -3: replaced by a newer load
+            why = "Check your internet connection."
+            if info.errorString():
+                why += '<br><small>%s</small>' % html.escape(info.errorString())
+            self.app.page.setHtml(ERROR_HTML % why, QUrl("about:blank"))
+            self.app.load_failed(info.url())
 
     def _title(self):
         p = self.app.player
@@ -288,9 +341,12 @@ class MainWindow(QMainWindow):
         if on:
             self.app.fetch_lyrics()
 
-    def show_banner(self, text):
+    def show_banner(self, text, ms=0):
+        self._banner_timer.stop()
         self.banner.setText(text)
         self.banner.setVisible(bool(text))
+        if text and ms:
+            self._banner_timer.start(ms)
 
     def _fullscreen_request(self, req):
         req.accept()
@@ -303,12 +359,17 @@ class MainWindow(QMainWindow):
         if on == self._full:
             return
         self._full = on
+        self._esc.setEnabled(on)
         self.titlebar.setVisible(not on)
         self.bar.setVisible(not on and self.s["native_bar"])
         if on:
+            self._was_maximized = self.isMaximized()
             self.showFullScreen()
         else:
-            self.showNormal()
+            if self._was_maximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
             self.app.page.runJavaScript("document.fullscreenElement&&document.exitFullscreen()")
 
     def _restore_geometry(self):
@@ -317,11 +378,12 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(g.encode()))
 
     def closeEvent(self, e):
-        self.s["geometry"] = bytes(self.saveGeometry().toBase64()).decode()
+        if not self._full:
+            self.s["geometry"] = bytes(self.saveGeometry().toBase64()).decode()
         if self.app.quitting:
             e.accept()
             return
-        if self.s["close_to_tray"] and self.app.tray and self.app.tray.isVisible():
+        if self.s["close_to_tray"] and self.app.can_hide():
             e.ignore()
             self.hide()
         else:

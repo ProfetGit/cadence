@@ -153,6 +153,8 @@ LRCLIB timestamps are community made, so a few songs are slightly early or late.
 ```bash
 python3 tests/smoke.py        # headless: settings, player model, JS bridge against a fake page, scrobbling, sleep timer
 python3 tests/test_mpris.py   # MPRIS service over the session bus
+dbus-run-session -- python3 tests/test_launch.py  # starting twice, reopening, logout, a frozen instance
+dbus-run-session -- python3 tests/test_edges.py   # hidden start, offline, crashes, gapless audio, odd data
 ```
 
 `packaging/build-all.sh` builds every release artifact into `dist/` (tarball, wheel, Arch package, `.deb`, Flatpak

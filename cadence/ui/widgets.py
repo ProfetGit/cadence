@@ -1,7 +1,9 @@
-from PyQt6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, pyqtSignal
+import html
+
+from PyQt6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtGui import (
-    QBrush, QColor, QFontMetrics, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QFontMetrics, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
 )
 from PyQt6.QtWidgets import QAbstractButton, QLabel, QSizePolicy, QToolButton, QWidget
 
@@ -23,6 +25,37 @@ GLYPHS = {
     "expand": "M21 11V3h-8l3.29 3.29-10 10L3 13v8h8l-3.29-3.29 10-10z",
     "close": "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
     "search": "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+    "play": "M8 5v14l11-7z",
+    "pause": "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+    "next": "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
+    "prev": "M6 6h2v12H6zm3.5 6l8.5 6V6z",
+    "shuffle": "M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z",
+    "repeat": "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z",
+    "repeat-one": "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z",
+    "volume": "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
+    "volume-low": "M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z",
+    "volume-off": "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z",
+    "back": "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+    "forward": "M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z",
+    "reload": "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
+    "home": "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+    "menu": "M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z",
+    "lyrics": "M3 18h12v-2H3v2zM3 6v2h18V6H3zm0 7h18v-2H3v2z",
+    "queue": "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
+    "note": "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+    "timer": "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
+    "pip": "M19 7h-8v6h8V7zm2-4H3c-1.1 0-2 .9-2 2v14c0 1.1.9 1.98 2 1.98h18c1.1 0 2-.88 2-1.98V5c0-1.1-.9-2-2-2zm0 16.01H3V4.98h18v14.03z",
+}
+
+# Drawn when the desktop has no icon theme, so no button is ever blank.
+BUILT_IN = {
+    "media-playback-start": "play", "media-playback-pause": "pause",
+    "media-skip-forward": "next", "media-skip-backward": "prev",
+    "media-playlist-shuffle": "shuffle", "media-playlist-repeat": "repeat", "media-playlist-repeat-song": "repeat-one",
+    "audio-volume-high": "volume", "audio-volume-medium": "volume-low", "audio-volume-low": "volume-low",
+    "audio-volume-muted": "volume-off", "go-previous": "back", "go-next": "forward", "view-refresh": "reload",
+    "go-home": "home", "application-menu": "menu", "view-media-lyrics": "lyrics", "view-media-playlist": "queue",
+    "view-media-track": "note", "media-optical": "note", "chronometer": "timer", "window-pip-enter": "pip",
 }
 
 
@@ -45,6 +78,8 @@ def themed(name: str, fallback: str = "") -> QIcon:
     ic = QIcon.fromTheme(name)
     if ic.isNull() and fallback:
         ic = QIcon.fromTheme(fallback)
+    if ic.isNull() and name in BUILT_IN:
+        ic = glyph_icon(BUILT_IN[name], QGuiApplication.palette().text().color())
     return ic
 
 
@@ -133,13 +168,14 @@ class ElidedLabel(QLabel):
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self._full = text
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(20)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
 
     def setText(self, text):
         self._full = text
-        self.setToolTip(text)
+        self.setToolTip("<span>%s</span>" % html.escape(text) if text else "")
         self._elide()
 
     def text(self):
@@ -209,6 +245,7 @@ class SeekBar(QWidget):
         self._drag = False
         self._accent = DEFAULT_ACCENT
         self._wheel = False
+        self._wheel_acc = 0
         self.setMinimumHeight(18)
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -231,6 +268,25 @@ class SeekBar(QWidget):
 
     def value(self):
         return self._v
+
+    @property
+    def dragging(self):
+        return self._drag
+
+    def cancel_drag(self):
+        """Forget a drag that can no longer end normally: the track changed or the bar was disabled."""
+        if self._drag:
+            self._drag = False
+            self.update()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.Type.EnabledChange and not self.isEnabled():
+            self.cancel_drag()
+        super().changeEvent(e)
+
+    def hideEvent(self, e):
+        self.cancel_drag()
+        super().hideEvent(e)
 
     def _pos_to_value(self, x):
         pad = 6
@@ -270,7 +326,14 @@ class SeekBar(QWidget):
     def wheelEvent(self, e):
         d = e.angleDelta().y()
         if self._wheel and d:
-            self.wheeled.emit(1 if d > 0 else -1)
+            # Touchpads send many tiny steps; one notch of a mouse wheel is 120.
+            if d * self._wheel_acc < 0:
+                self._wheel_acc = 0
+            self._wheel_acc += d
+            n = int(self._wheel_acc / 120)
+            if n:
+                self._wheel_acc -= n * 120
+                self.wheeled.emit(n)
             e.accept()
         else:
             e.ignore()

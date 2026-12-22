@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
@@ -13,6 +14,7 @@ from . import APP_NAME, __version__, paths
 log = logging.getLogger("cadence.lyrics")
 
 API = "https://lrclib.net/api"
+MISS_TTL = 7 * 86400
 DEMO_LINES = [
     "Should auld acquaintance be forgot,", "and never brought to mind?", "Should auld acquaintance be forgot,",
     "and auld lang syne?", "For auld lang syne, my dear,", "for auld lang syne,",
@@ -81,11 +83,16 @@ class LyricsProvider(QObject):
         self._nam = QNetworkAccessManager(self)
         self._token = 0
         self._current = ""
+        self._trouble = False
+
+    def cancel(self):
+        self._token += 1
 
     def fetch(self, video_id, title, artist, album, duration):
         self._token += 1
         token = self._token
         self._current = video_id
+        self._trouble = False
         cached = self._read_cache(video_id)
         if cached is not None:
             QTimer.singleShot(0, lambda: self.loaded.emit(video_id, cached))
@@ -115,6 +122,9 @@ class LyricsProvider(QObject):
         if token != self._token:
             return
         if not queries:
+            if self._trouble:
+                self.loaded.emit(vid, None)
+                return
             res = LyricsResult()
             self._write_cache(vid, res)
             self.loaded.emit(vid, res)
@@ -138,6 +148,9 @@ class LyricsProvider(QObject):
         if net_err:
             self.loaded.emit(vid, None)
             return
+        if status not in (200, 400, 404):
+            # Busy or broken server: that says nothing about whether the lyrics exist, so don't remember it.
+            self._trouble = True
         item = None
         try:
             obj = json.loads(data.decode("utf-8", "replace")) if status == 200 else None
@@ -160,7 +173,8 @@ class LyricsProvider(QObject):
         for it in items:
             if not isinstance(it, dict) or it.get("instrumental"):
                 continue
-            d = it.get("duration") or 0
+            d = it.get("duration")
+            d = d if isinstance(d, (int, float)) else 0
             if duration and abs(d - duration) > tol:
                 continue
             cand = LyricsProvider._to_result(it)
@@ -175,17 +189,22 @@ class LyricsProvider(QObject):
     def _to_result(it):
         if it.get("instrumental"):
             return LyricsResult(plain="♪ Instrumental ♪")
-        synced = parse_lrc(it.get("syncedLyrics") or "")
-        plain = it.get("plainLyrics") or ""
+        synced, plain = it.get("syncedLyrics"), it.get("plainLyrics")
+        synced = parse_lrc(synced) if isinstance(synced, str) else []
+        plain = plain if isinstance(plain, str) else ""
         return LyricsResult(synced=synced, plain=plain)
 
     def _cache_file(self, vid):
         return paths.LYRICS_CACHE / (re.sub(r"[^A-Za-z0-9_-]", "_", vid) + ".json")
 
     def _read_cache(self, vid):
+        f = self._cache_file(vid)
         try:
-            d = json.loads(self._cache_file(vid).read_text())
-            return LyricsResult([tuple(x) for x in d["synced"]], d["plain"])
+            d = json.loads(f.read_text())
+            res = LyricsResult([(float(t), str(x)) for t, x in d["synced"]], str(d["plain"] or ""))
+            if not res.found and time.time() - f.stat().st_mtime > MISS_TTL:
+                return None
+            return res
         except (OSError, ValueError, KeyError, TypeError):
             return None
 

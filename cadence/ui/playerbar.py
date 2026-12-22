@@ -17,7 +17,7 @@ class PlayerBar(QWidget):
         super().__init__(parent)
         self.p = player
         self._accent = QColor(DEFAULT_ACCENT)
-        self._seeking = False
+        self._vid = ""
         self._radius = 0
         self.setFixedHeight(88)
         self.setAutoFillBackground(False)
@@ -88,6 +88,10 @@ class PlayerBar(QWidget):
         self.vol_btn = IconButton(["audio-volume-high"], "Mute", 18)
         self.vol = SeekBar()
         self.vol.setFixedWidth(96)
+        self.vol_lbl = QLabel("")
+        self.vol_lbl.setStyleSheet("color: palette(placeholder-text);")
+        self.vol_lbl.setFixedWidth(self.vol_lbl.fontMetrics().horizontalAdvance("100%") + 4)
+        self.vol_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.queue_btn = IconButton(["view-media-playlist", "format-list-unordered"], "Queue / Up next", 18)
         self.lyrics_btn = IconButton(["view-media-lyrics", "text-x-generic"], "Lyrics", 18, checkable=True)
         self.sleep_btn = IconButton(["chronometer", "appointment-soon"], "Sleep timer", 18)
@@ -95,7 +99,7 @@ class PlayerBar(QWidget):
         right = QHBoxLayout()
         right.setSpacing(2)
         right.addStretch()
-        for w in (self.sleep_btn, self.queue_btn, self.lyrics_btn, self.mini_btn, self.vol_btn, self.vol):
+        for w in (self.sleep_btn, self.queue_btn, self.lyrics_btn, self.mini_btn, self.vol_btn, self.vol, self.vol_lbl):
             right.addWidget(w)
         rightw = QWidget()
         rightw.setLayout(right)
@@ -150,16 +154,14 @@ class PlayerBar(QWidget):
         self.update()
 
     def _seek_moved(self, frac):
-        self._seeking = True
         self.pos_lbl.setText(fmt_time(frac * self.p.duration))
 
     def _seek_released(self, frac):
-        self._seeking = False
         if self.p.duration > 0 and not self.p.is_ad:
             self.p.seek(frac * self.p.duration)
 
     def _update_position(self):
-        if self._seeking:
+        if self.seek.dragging or not self.isVisible():
             return
         d = self.p.duration
         pos = self.p.position()
@@ -169,6 +171,9 @@ class PlayerBar(QWidget):
     def refresh(self):
         p = self.p
         has = p.available
+        if p.video_id != self._vid:
+            self._vid = p.video_id
+            self.seek.cancel_drag()
         self.title.setText(p.display_title if has else "Nothing playing")
         self.artist.setText(p.artist if has else "Pick something in the library")
         self.dur_lbl.setText(fmt_time(p.duration))
@@ -185,8 +190,10 @@ class PlayerBar(QWidget):
                                   "media-playlist-repeat")
         self.repeat.setToolTip({"NONE": "Repeat: off", "ALL": "Repeat: all", "ONE": "Repeat: one"}[p.repeat])
         vol = 0.0 if p.muted else p.volume
-        if not self.vol._drag:
+        if not self.vol.dragging:
             self.vol.set_value(vol)
+        self.vol_lbl.setText("%d%%" % round(vol * 100))
+        self.vol_btn.setToolTip("Unmute" if vol <= 0.001 else "Mute")
         self.vol_btn.set_icon_name(
             "audio-volume-muted" if vol <= 0.001 else "audio-volume-low" if vol < 0.34
             else "audio-volume-medium" if vol < 0.67 else "audio-volume-high", "audio-volume-high")
@@ -195,6 +202,23 @@ class PlayerBar(QWidget):
         self.next.setEnabled(has and p.can_next)
         self.prev.setEnabled(has and p.can_prev)
         self.seek.setEnabled(has and p.duration > 0 and not p.is_ad)
+        self._update_position()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        roomy = self.width() >= 1000
+        self.vol.setFixedWidth(130 if roomy else 96)
+        self.vol_lbl.setVisible(roomy)
+
+    def wheelEvent(self, e):
+        """The mute button and the number scroll the volume too, not just the thin line."""
+        if e.position().x() >= self.vol_btn.mapTo(self, self.vol_btn.rect().topLeft()).x():
+            self.vol.wheelEvent(e)
+        else:
+            super().wheelEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
         self._update_position()
 
     def paintEvent(self, e):

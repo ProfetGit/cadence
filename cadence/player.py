@@ -7,7 +7,14 @@ LIKES = ("INDIFFERENT", "LIKE", "DISLIKE")
 
 
 def _str(v, limit=400):
-    return v[:limit] if isinstance(v, str) else ""
+    """Page text, made safe for D-Bus and UTF-8 files: no NULs, no half emoji."""
+    if not isinstance(v, str):
+        return ""
+    return v.replace("\0", "")[:limit].encode("utf-8", "replace").decode("utf-8")
+
+
+def _line(v, limit=400):
+    return " ".join(_str(v, limit).split())
 
 
 def _num(v, lo=0.0, hi=1e7, default=0.0):
@@ -51,6 +58,8 @@ class Player(QObject):
         self.connected = False
         self.prev_end = (0.0, 0.0)
         self.last_cmd = ("", 0.0)
+        self._announced = ("", False)
+        self._audible = 0.5
         self._pos = 0.0
         self._pos_ts = time.monotonic()
         self._settle = QTimer(self)
@@ -88,19 +97,21 @@ class Player(QObject):
             self.duration, self.playing, self.volume, self.muted, self.repeat,
             self.shuffle, self.like, self.is_ad, self.is_video, self.can_next, self.can_prev,
         )
-        old_id, old_playing = self.video_id, self.playing
+        old_id, old_playing, old_ad = self.video_id, self.playing, self.is_ad
         if str(s.get("videoId") or "") != old_id and old_id:
             self.prev_end = (self.position(), self.duration)
         old_meta = (self.title, self.artist, self.album, self.art_url, self.duration)
 
         self.video_id = _str(s.get("videoId"), 40)
-        self.title = _str(s.get("title"))
-        self.artist = _str(s.get("artist"))
-        self.album = _str(s.get("album"))
+        self.title = _line(s.get("title"))
+        self.artist = _line(s.get("artist"))
+        self.album = _line(s.get("album"))
         self.art_url = _str(s.get("art"), 1000)
         self.duration = _num(s.get("duration"))
         self.playing = bool(s.get("playing"))
         self.volume = _num(s.get("volume"), 0.0, 1.0, self.volume)
+        if self.volume > 0.01 and s.get("volume") is not None:
+            self._audible = self.volume
         self.muted = bool(s.get("muted"))
         rep = s.get("repeat")
         self.repeat = rep if rep in REPEAT_MODES else "NONE"
@@ -123,9 +134,8 @@ class Player(QObject):
         )
         if new == old:
             return
-        if self.video_id != old_id:
-            if self.video_id:
-                self._settle.start()
+        if self.video_id != old_id or self.is_ad != old_ad:
+            self._settle.start()
         elif (self.title, self.artist, self.album, self.art_url, self.duration) != old_meta:
             if self._settle.isActive():
                 self._settle.start()
@@ -136,7 +146,17 @@ class Player(QObject):
         self.changed.emit()
 
     def _emit_track(self):
+        key = (self.video_id, self.is_ad)
+        if key == self._announced or (self.is_ad and self.video_id == self._announced[0]):
+            self.metadataChanged.emit()
+            return
+        self._announced = key
         self.trackChanged.emit()
+
+    def reset(self):
+        """The page went away (reload, crash, offline): nothing is playing any more."""
+        self.apply_position(0)
+        self.apply_state({"volume": self.volume, "muted": self.muted, "repeat": self.repeat, "shuffle": self.shuffle})
 
     def _cmd(self, name, arg=None):
         self.last_cmd = (name, time.monotonic())
@@ -162,6 +182,8 @@ class Player(QObject):
         self._cmd("prev")
 
     def seek(self, sec):
+        if not self.available or self.is_ad:
+            return
         sec = _num(sec, 0.0, self.duration or 1e7)
         self.apply_position(sec)
         self._cmd("seek", sec)
@@ -171,19 +193,30 @@ class Player(QObject):
         self.seek(self.position() + delta)
 
     def set_volume(self, v, persist=True):
-        v = _num(v, 0.0, 1.0)
+        v = _num(v, 0.0, 1.0, self.volume)
         self.volume = v
         if v > 0:
             self.muted = False
+        if v > 0.01 and persist:
+            self._audible = v
         self._cmd("volume", v)
         if persist:
             self.userVolume.emit(v)
         self.changed.emit()
 
     def volume_step(self, delta_pct):
-        self.set_volume(self.volume + delta_pct / 100.0)
+        self.set_volume(round(self.volume * 100 + delta_pct) / 100.0)
+
+    def adopt_volume(self, v):
+        """The volume was changed with YouTube Music's own controls."""
+        self.volume = _num(v, 0.0, 1.0, self.volume)
+        self.userVolume.emit(self.volume)
+        self.changed.emit()
 
     def toggle_mute(self):
+        if not self.muted and self.volume < 0.005:
+            self.set_volume(self._audible)
+            return
         self.muted = not self.muted
         self._cmd("mute", self.muted)
         self.changed.emit()

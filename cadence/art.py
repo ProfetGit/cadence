@@ -14,6 +14,8 @@ from . import APP_NAME, __version__, paths
 log = logging.getLogger("cadence.art")
 
 _SIZE = 600
+_KEEP_FILES = 600
+_KEEP_IMAGES = 12
 
 
 def upscale_url(url: str) -> str:
@@ -75,18 +77,36 @@ class ArtCache(QObject):
     """Fetches cover art, squares it, caches to disk, and reports the result."""
 
     ready = pyqtSignal(str, QImage, str)
+    failed = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._nam = QNetworkAccessManager(self)
         self._mem = {}
         self._inflight = set()
+        QTimer.singleShot(20000, self._prune)
+
+    @staticmethod
+    def _prune():
+        try:
+            files = sorted(paths.ART_CACHE.glob("*.jpg"), key=lambda f: f.stat().st_mtime, reverse=True)
+            for f in files[_KEEP_FILES:]:
+                f.unlink()
+        except OSError:
+            pass
+
+    def _remember(self, url, img, path):
+        self._mem.pop(url, None)
+        while len(self._mem) >= _KEEP_IMAGES:
+            self._mem.pop(next(iter(self._mem)))
+        self._mem[url] = (img, path)
 
     def _cache_path(self, url):
         return paths.ART_CACHE / (hashlib.sha1(url.encode()).hexdigest()[:20] + ".jpg")
 
     def request(self, url: str):
         if not url.startswith("https://"):
+            QTimer.singleShot(0, lambda: self.failed.emit(url))
             return
         if url in self._mem:
             img, path = self._mem[url]
@@ -96,7 +116,7 @@ class ArtCache(QObject):
         if cp.exists():
             img = QImage(str(cp))
             if not img.isNull():
-                self._mem[url] = (img, str(cp))
+                self._remember(url, img, str(cp))
                 QTimer.singleShot(0, lambda: self.ready.emit(url, img, str(cp)))
                 return
         if url in self._inflight:
@@ -107,6 +127,7 @@ class ArtCache(QObject):
     def _fetch(self, original, candidates, key):
         if not candidates:
             self._inflight.discard(key)
+            self.failed.emit(key)
             return
         req = QNetworkRequest(QUrl(candidates[0]))
         req.setRawHeader(b"User-Agent", ("%s/%s" % (APP_NAME, __version__)).encode())
@@ -128,16 +149,13 @@ class ArtCache(QObject):
             self._fetch(original, candidates[1:], key)
             return
         img = crop_square(img, is_thumb)
-        cp = self._cache_path(key)
-        try:
-            img.save(str(cp), "JPEG", 90)
-        except Exception:
-            log.debug("could not write art cache", exc_info=True)
+        path = str(self._cache_path(key))
+        if not img.save(path, "JPEG", 90):
+            log.warning("could not write cover art to %s", path)
+            path = ""
         self._inflight.discard(key)
-        if len(self._mem) > 40:
-            self._mem.pop(next(iter(self._mem)))
-        self._mem[key] = (img, str(cp))
-        self.ready.emit(key, img, str(cp))
+        self._remember(key, img, path)
+        self.ready.emit(key, img, path)
 
     @staticmethod
     def publish_cover(path: str):

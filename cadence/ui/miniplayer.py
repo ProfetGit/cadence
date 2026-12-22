@@ -17,7 +17,7 @@ class MiniPlayer(QWidget):
         self.app = app
         self.p = app.player
         self._accent = QColor(DEFAULT_ACCENT)
-        self._seeking = False
+        self._vid = ""
         self.setWindowTitle(CAPTION)
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -92,7 +92,7 @@ class MiniPlayer(QWidget):
         self.close_btn.clicked.connect(self.hide)
         self.lyr_btn.toggled.connect(self.set_lyrics)
         self.art.clicked.connect(app.show_window)
-        self.seek.moved.connect(lambda f: (setattr(self, "_seeking", True), self.pos_lbl.setText(fmt_time(f * self.p.duration))))
+        self.seek.moved.connect(lambda f: self.pos_lbl.setText(fmt_time(f * self.p.duration)))
         self.seek.released.connect(self._released)
         self.p.changed.connect(self.refresh)
         self._tick = QTimer(self)
@@ -134,12 +134,11 @@ class MiniPlayer(QWidget):
         self.update()
 
     def _released(self, frac):
-        self._seeking = False
         if self.p.duration > 0 and not self.p.is_ad:
             self.p.seek(frac * self.p.duration)
 
     def _position(self):
-        if self._seeking or not self.isVisible():
+        if self.seek.dragging or not self.isVisible():
             return
         d = self.p.duration
         pos = self.p.position()
@@ -148,6 +147,9 @@ class MiniPlayer(QWidget):
 
     def refresh(self):
         p = self.p
+        if p.video_id != self._vid:
+            self._vid = p.video_id
+            self.seek.cancel_drag()
         self.title.setText(p.display_title if p.available else "Nothing playing")
         self.artist.setText(p.artist)
         self.dur_lbl.setText(fmt_time(p.duration))

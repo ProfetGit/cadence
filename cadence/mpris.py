@@ -182,7 +182,7 @@ class Mpris(QObject):
         elif name == "Seek":
             p.seek_by(args[0] / 1e6)
         elif name == "SetPosition":
-            if args[0] == track_path(p.video_id):
+            if args[0] == track_path(p.video_id) and 0 <= args[1] <= p.duration * 1e6:
                 p.seek(args[1] / 1e6)
         elif name == "OpenUri":
             self._open_uri(args[0])

@@ -11,6 +11,7 @@ XML = """
 <node>
  <interface name="org.cadence.Cadence">
   <method name="Activate"/>
+  <method name="Present"><arg type="s" name="token" direction="in"/></method>
   <method name="Command">
    <arg type="s" name="name" direction="in"/>
    <arg type="s" name="arg" direction="in"/>
@@ -41,7 +42,8 @@ class ControlService:
     def start(self):
         conn = gdbus.session_bus()
         self._obj = gdbus.Exported(conn, BUS_PATH, XML, self)
-        self._name = gdbus.own_name(conn, BUS_NAME)
+        if not gdbus.request_name(BUS_NAME):
+            log.warning("%s belongs to another instance", BUS_NAME)
 
     def dbus_async(self, iface, name, args, invocation):
         if name == "Eval":
@@ -69,8 +71,12 @@ class ControlService:
         return False
 
     def dbus_method(self, iface, name, args):
+        if self.app.quitting and name in ("Activate", "Present", "Open"):
+            raise DBusFail("org.cadence.Error.Quitting", "Cadence is closing")
         if name == "Activate":
             self.app.show_window()
+        elif name == "Present":
+            self.app.show_window(args[0])
         elif name == "Command":
             return Variant("(s)", (self.app.handle_command(args[0], args[1]),))
         elif name == "Status":

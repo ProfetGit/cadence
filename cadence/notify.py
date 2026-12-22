@@ -1,3 +1,4 @@
+import html
 import logging
 
 from PyQt6.QtCore import QObject
@@ -18,10 +19,15 @@ class Notifier(QObject):
         self._last_id = 0
         self._conn = None
         self._sub = None
+        self._markup = False
 
     def _bus(self):
         if self._conn is None:
             self._conn = gdbus.session_bus()
+            try:
+                self._markup = "body-markup" in gdbus.call_sync(NAME, PATH, NAME, "GetCapabilities", None, 500).unpack()[0]
+            except GLib.Error:
+                log.debug("no notification capabilities", exc_info=True)
             self._sub = self._conn.signal_subscribe(
                 NAME, NAME, "ActionInvoked", PATH, None, Gio.DBusSignalFlags.NONE, self._action_cb
             )
@@ -35,6 +41,13 @@ class Notifier(QObject):
     def track(self, title, artist, album, image_path=""):
         body = artist if not album else "%s — %s" % (artist, album)
         log.info("notification: %s / %s", title, body)
+        try:
+            bus = self._bus()
+        except GLib.Error:
+            log.debug("no session bus for notifications", exc_info=True)
+            return
+        if self._markup:
+            body = html.escape(body, quote=False)
         hints = {
             "desktop-entry": Variant("s", DESKTOP_ID),
             "transient": Variant("b", True),
@@ -48,7 +61,7 @@ class Notifier(QObject):
             (APP_NAME, self._last_id, DESKTOP_ID, title, body, ["prev", "Previous", "next", "Next"], hints, 4000),
         )
         try:
-            self._bus().call(
+            bus.call(
                 NAME, PATH, NAME, "Notify", args, GLib.VariantType("(u)"),
                 Gio.DBusCallFlags.NONE, 1500, None, self._done,
             )

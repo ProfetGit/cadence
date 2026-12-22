@@ -20,6 +20,7 @@ class SleepTimer(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(250)
         self._timer.timeout.connect(self._tick)
+        self.p.trackChanged.connect(self._track_changed)
 
     @property
     def active(self):
@@ -60,6 +61,14 @@ class SleepTimer(QObject):
         self._timer.stop()
         if not quiet:
             self.changed.emit()
+
+    def _track_changed(self):
+        """The end slipped past between two ticks. A deliberate skip moves the timer to the new track instead."""
+        name, at = self.p.last_cmd
+        skipped = name in ("next", "prev") and time.monotonic() - at < 5
+        if self._end_of_track and self.p.available and not self.p.is_ad and not skipped:
+            self.p.pause()
+            self.cancel()
 
     def _tick(self):
         if self._end_of_track:
