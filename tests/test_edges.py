@@ -18,8 +18,8 @@ with open(HOME + "/config/settings.json", "w") as f:
     json.dump({"start_hidden": True, "zoom": 900, "volume_step": -4, "volume": 0.064, "lyrics_enabled": True}, f)
 
 from PyQt6 import QtWebEngineWidgets  # noqa: F401,E402
-from PyQt6.QtCore import QPoint, QPointF, Qt, QUrl  # noqa: E402
-from PyQt6.QtGui import QWheelEvent  # noqa: E402
+from PyQt6.QtCore import QPoint, QPointF, QSize, Qt, QUrl  # noqa: E402
+from PyQt6.QtGui import QResizeEvent, QWheelEvent  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 from PyQt6.QtWebEngineCore import QWebEngineScript  # noqa: E402
 
@@ -201,6 +201,9 @@ check("links are understood", [norm(u) for u in (
 lab = ElidedLabel("")
 lab.resize(600, 20)
 lab.setText("<i>Song</i> & more")
+check("a title that fits needs no hint", lab.toolTip() == "")
+lab.resize(60, 20)
+QApplication.sendEvent(lab, QResizeEvent(QSize(60, 20), QSize(600, 20)))
 check("titles are never treated as markup", lab.textFormat() == Qt.TextFormat.PlainText and "&lt;i&gt;" in lab.toolTip())
 sb = SeekBar()
 sb.enable_wheel()

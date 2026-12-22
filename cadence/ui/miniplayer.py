@@ -4,7 +4,9 @@ from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget
 
 from .. import kwin
 from .lyrics_panel import LyricsPanel
-from .widgets import ArtLabel, ElidedLabel, IconButton, RoundButton, SeekBar, fmt_time, themed, DEFAULT_ACCENT
+from .widgets import (
+    ArtLabel, ElidedLabel, IconButton, RoundButton, SeekBar, fmt_time, motion, mute, steady_digits, DEFAULT_ACCENT,
+)
 
 CAPTION = "Cadence Mini"
 TOP_H = 118
@@ -25,29 +27,30 @@ class MiniPlayer(QWidget):
         self.setFixedHeight(TOP_H)
         self._anim = None
 
-        self.art = ArtLabel(88, 14)
+        self.art = ArtLabel(90, 12, "Open Cadence")
         self.title = ElidedLabel("Nothing playing")
         f = self.title.font()
         f.setBold(True)
         f.setPointSizeF(f.pointSizeF() + 1)
         self.title.setFont(f)
         self.artist = ElidedLabel("")
-        self.artist.setStyleSheet("color: palette(placeholder-text);")
-        self.prev = IconButton("media-skip-backward", "Previous", 18)
+        mute(self.artist)
+        self.prev = IconButton("prev", "Previous", 20, pad=10)
         self.play = RoundButton(34)
-        self.next = IconButton("media-skip-forward", "Next", 18)
-        self.like = IconButton("rating-unrated", "Like", 16)
-        self.like.set_glyph("heart")
-        self.lyr_btn = IconButton("view-media-lyrics", "Lyrics", 16, checkable=True)
-        self.expand = IconButton("window-restore", "Open Cadence", 12)
-        self.close_btn = IconButton("window-close", "Close mini player", 12)
-        self.expand.set_glyph("expand")
-        self.close_btn.set_glyph("close")
-        self.seek = SeekBar()
+        self.next = IconButton("next", "Next", 20, pad=10)
+        self.like = IconButton("heart", "Like", 16, pad=14)
+        self.lyr_btn = IconButton("lyrics", "Lyrics", 16, checkable=True, pad=14)
+        self.expand = IconButton("expand", "Open Cadence", 14, pad=14)
+        self.close_btn = IconButton("close", "Close mini player", 14, pad=14)
+        self.seek = SeekBar("Position in the song", lambda f: fmt_time(f * self.p.duration))
         self.pos_lbl = QLabel("0:00")
-        self.pos_lbl.setStyleSheet("color: palette(placeholder-text); font-size: 10px;")
         self.dur_lbl = QLabel("0:00")
-        self.dur_lbl.setStyleSheet("color: palette(placeholder-text); font-size: 10px;")
+        for l in (self.pos_lbl, self.dur_lbl):
+            f = l.font()
+            f.setPixelSize(11)
+            l.setFont(f)
+            mute(l)
+            steady_digits(l)
 
         controls = QHBoxLayout()
         controls.setSpacing(2)
@@ -64,13 +67,15 @@ class MiniPlayer(QWidget):
         col = QVBoxLayout()
         col.setSpacing(0)
         col.addWidget(self.title)
+        col.addSpacing(1)
         col.addWidget(self.artist)
+        col.addStretch()
         col.addLayout(controls)
         col.addLayout(seekrow)
         top = QWidget()
         top.setFixedHeight(TOP_H)
         row = QHBoxLayout(top)
-        row.setContentsMargins(14, 14, 10, 8)
+        row.setContentsMargins(14, 13, 12, 11)
         row.setSpacing(14)
         row.addWidget(self.art, 0, Qt.AlignmentFlag.AlignTop)
         row.addLayout(col, 1)
@@ -94,10 +99,13 @@ class MiniPlayer(QWidget):
         self.art.clicked.connect(app.show_window)
         self.seek.moved.connect(lambda f: self.pos_lbl.setText(fmt_time(f * self.p.duration)))
         self.seek.released.connect(self._released)
+        self.seek.stepped.connect(lambda n: self.p.seek(max(0.0, self.p.position() + 5 * n)))
         self.p.changed.connect(self.refresh)
         self._tick = QTimer(self)
         self._tick.setInterval(250)
         self._tick.timeout.connect(self._position)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocus()
         self.refresh()
 
     def set_image(self, img: QImage | None):
@@ -114,8 +122,12 @@ class MiniPlayer(QWidget):
             self.app.fetch_lyrics()
         if self._anim is not None:
             self._anim.stop()
+        if not motion(260):
+            self.setFixedHeight(TOP_H + LYRICS_H if on else TOP_H)
+            self.lyr.setVisible(on)
+            return
         a = QVariantAnimation(self)
-        a.setDuration(340)
+        a.setDuration(motion(260))
         a.setEasingCurve(QEasingCurve.Type.OutCubic)
         a.setStartValue(self.height())
         a.setEndValue(TOP_H + LYRICS_H if on else TOP_H)
@@ -128,7 +140,7 @@ class MiniPlayer(QWidget):
     def set_accent(self, c: QColor):
         self._accent = QColor(c)
         self.seek.set_accent(c)
-        self.play.set_accent(c)
+        self.lyr_btn.set_accent(c)
         self.lyr.set_accent(c)
         self.refresh()
         self.update()
@@ -150,14 +162,20 @@ class MiniPlayer(QWidget):
         if p.video_id != self._vid:
             self._vid = p.video_id
             self.seek.cancel_drag()
-        self.title.setText(p.display_title if p.available else "Nothing playing")
-        self.artist.setText(p.artist)
+        has, rate = p.available, p.available and not p.is_ad
+        self.art.set_active(has)
+        self.title.setText(p.display_title if has else "Nothing playing")
+        self.artist.setText("Your music continues after this" if p.is_ad else p.artist if has
+                            else "Pick a song in Cadence")
         self.dur_lbl.setText(fmt_time(p.duration))
         self.play.set_playing(p.playing)
-        liked = p.like == "LIKE"
+        liked = rate and p.like == "LIKE"
         self.like.set_glyph("heart-fill" if liked else "heart", self._accent if liked else None)
-        for w in (self.play, self.next, self.prev, self.like):
-            w.setEnabled(p.available)
+        self.like.set_tip("Remove like" if liked else "Like")
+        self.play.setEnabled(has)
+        self.next.setEnabled(has and p.can_next)
+        self.prev.setEnabled(has and p.can_prev)
+        self.like.setEnabled(rate)
         self.seek.setEnabled(p.available and p.duration > 0 and not p.is_ad)
         self._position()
 

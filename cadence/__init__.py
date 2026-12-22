@@ -1,6 +1,6 @@
 import os as _os
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 APP_NAME = "Cadence"
 APP_ID = "cadence"
 DESKTOP_ID = _os.environ.get("CADENCE_DESKTOP_ID", "cadence")

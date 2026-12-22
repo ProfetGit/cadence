@@ -1,11 +1,43 @@
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QAbstractButton, QHBoxLayout, QToolButton, QWidget
 
-from .widgets import ElidedLabel
+from .widgets import ElidedLabel, IconButton, KeyFocus, focus_ring, mute, rounded_bg
 
 HEIGHT = 42
 RADIUS = 12
+
+
+class PageTab(KeyFocus, QAbstractButton):
+    """Home / Explore / Library. The page you're on is filled in."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._current = False
+        self.setFixedSize(self.fontMetrics().horizontalAdvance(text) + 24, 28)
+
+    def set_current(self, on):
+        if on != self._current:
+            self._current = on
+            self.setAccessibleDescription("Current page" if on else "")
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        hot = self.underMouse()
+        if self._current or hot or self.isDown():
+            rounded_bg(p, self, 0.18 if self.isDown() else 0.13 if self._current else 0.07)
+        c = QColor(self.palette().text().color())
+        c.setAlphaF(1.0 if self._current or hot else 0.72)
+        p.setPen(c)
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text())
+        if self._ring:
+            focus_ring(p, self)
 
 
 class WindowButton(QAbstractButton):
@@ -16,6 +48,7 @@ class WindowButton(QAbstractButton):
         self.kind = kind
         self._hover = False
         self.setToolTip(tip)
+        self.setAccessibleName(tip)
         self.setFixedSize(34, 28)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -83,41 +116,36 @@ class TitleBar(QWidget):
         self._radius = RADIUS if self.csd else 0
         self.setFixedHeight(HEIGHT)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 0, 8, 0)
+        lay.setContentsMargins(10, 0, 8, 0)
         lay.setSpacing(2)
 
-        for act in (win.a_back, win.a_fwd, win.a_reload, win.a_home):
-            lay.addWidget(self._tool(act))
-        lay.addSpacing(8)
+        self._right = []
+        tools = []
+        for act, glyph in ((win.a_back, "back"), (win.a_fwd, "forward"), (win.a_reload, "reload")):
+            tools.append(self._tool(act, glyph))
+        self.tabs = []
         for i, name in enumerate(("Home", "Explore", "Library")):
-            b = QToolButton()
-            b.setText(name)
-            b.setAutoRaise(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b = PageTab(name)
             b.clicked.connect(lambda _=False, i=i: win.app.web_nav(i))
+            self.tabs.append(b)
+        for b in tools:
+            lay.addWidget(b)
+        lay.addSpacing(10)
+        for b in self.tabs:
             lay.addWidget(b)
 
         self.title = ElidedLabel("")
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title.setStyleSheet("color: palette(placeholder-text);")
+        mute(self.title)
         self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         lay.addWidget(self.title, 1)
 
-        for act in (win.a_now, win.a_search):
-            lay.addWidget(self._tool(act))
-        self.menu_btn = QToolButton()
-        self.menu_btn.setIcon(win.menu_icon)
-        self.menu_btn.setToolTip("Menu")
-        self.menu_btn.setAutoRaise(True)
-        self.menu_btn.setIconSize(QSize(18, 18))
-        self.menu_btn.setFixedSize(32, 30)
-        self.menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.menu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.menu_btn = IconButton("menu", "Menu", 18)
         self.menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.menu_btn.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
         self.menu_btn.setMenu(win.build_menu())
-        lay.addWidget(self.menu_btn)
+        self._right += [self._tool(win.a_now, "note"), self._tool(win.a_search, "search"), self.menu_btn]
+        for b in self._right:
+            lay.addWidget(b)
 
         self.b_min = self.b_max = self.b_close = None
         if self.csd:
@@ -130,19 +158,38 @@ class TitleBar(QWidget):
             self.b_close.clicked.connect(win.close)
             for b in (self.b_min, self.b_max, self.b_close):
                 lay.addWidget(b)
+                self._right.append(b)
 
-    def _tool(self, action):
-        b = QToolButton()
-        b.setDefaultAction(action)
-        b.setAutoRaise(True)
-        b.setIconSize(QSize(18, 18))
-        b.setFixedSize(32, 30)
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
-        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    def _tool(self, action, glyph):
+        b = IconButton(glyph, action.toolTip(), 18)
+        b.clicked.connect(action.trigger)
+        b.setEnabled(action.isEnabled())
+        action.enabledChanged.connect(b.setEnabled)
         return b
 
     def set_title(self, text):
         self.title.setText(text)
+        self._centre_title()
+
+    def set_page(self, index):
+        for i, b in enumerate(self.tabs):
+            b.set_current(i == index)
+
+    def _centre_title(self):
+        """Centre on the window rather than on the gap between the buttons, whenever the text fits that way."""
+        left = self.tabs[-1].geometry().right() + 1
+        right = self.width() - self._right[0].geometry().left()
+        lean = left - right
+        free = self.title.width() - abs(lean) - 24
+        fits = self.title.fontMetrics().horizontalAdvance(self.title.text()) <= free
+        m = (12, 0, 12 + lean, 0) if lean > 0 else (12 - lean, 0, 12, 0)
+        self.title.setContentsMargins(*(m if fits else (12, 0, 12, 0)))
+        self.title.refit()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.layout().activate()
+        self._centre_title()
 
     def set_radius(self, r):
         self._radius = r if self.csd else 0
@@ -152,6 +199,7 @@ class TitleBar(QWidget):
         if self.b_max:
             self.b_max.set_kind("restore" if maxed else "max")
             self.b_max.setToolTip("Restore" if maxed else "Maximise")
+            self.b_max.setAccessibleName("Restore" if maxed else "Maximise")
 
     def mousePressEvent(self, e):
         if self.csd and e.button() == Qt.MouseButton.LeftButton:

@@ -3,21 +3,81 @@ import html
 from PyQt6.QtCore import QByteArray, QEasingCurve, QEvent, QPoint, QRect, Qt, QTimer, QUrl, QVariantAnimation
 from PyQt6.QtGui import QAction, QColor, QKeySequence, QPainter, QShortcut
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMenu, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QVBoxLayout, QWidget
 
 from .. import APP_NAME
 from .lyrics_panel import LyricsPanel
 from .menus import make_sleep_menu
 from .playerbar import PlayerBar
 from .titlebar import RADIUS, TitleBar
-from .widgets import glyph_icon, themed
+from .widgets import IconButton, glyph_icon, glyph_pixmap, motion
 
-ERROR_HTML = """<!doctype html><meta charset=utf-8><body style="margin:0;height:100vh;display:flex;align-items:center;
-justify-content:center;background:#0f0f0f;color:#cfcfcf;font:15px system-ui,sans-serif;text-align:center">
-<div><div style="font-size:44px;opacity:.5">&#9835;</div><h2 style="font-weight:600;margin:.2em 0">Can't reach YouTube Music</h2>
-<p style="opacity:.6;margin:0 0 1.4em">%s<br>Cadence keeps trying by itself.</p>
-<a href="https://music.youtube.com/" style="color:#0f0f0f;background:#d6d6d6;padding:.6em 1.4em;border-radius:99px;
-text-decoration:none;font-weight:600">Try now</a></div></body>"""
+LYRICS_W = 400
+
+ERROR_HTML = """<!doctype html><meta charset=utf-8><style>
+body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f0f0f;color:#e6e6e6;
+font:15px/1.5 "%s",system-ui,sans-serif;text-align:center}
+svg{width:48px;height:48px;fill:#8a8a8a}h1{font-size:20px;font-weight:600;margin:14px 0 6px}
+p{color:#a8a8a8;margin:0 0 22px}a{display:inline-block;color:#0f0f0f;background:#e6e6e6;padding:9px 22px;
+border-radius:99px;text-decoration:none;font-weight:600}a:hover{background:#fff}
+a:focus-visible{outline:2px solid #fff;outline-offset:3px}
+details{margin-top:26px;color:#8a8a8a;font-size:13px}summary{cursor:pointer}</style>
+<body><div><svg viewBox="0 0 24 24"><path d="M19.35 10.04A7.49 7.49 0 0 0 12 4c-1.48 0-2.85.43-4.01 1.17l1.46 1.46a5.497 5.497
+0 0 1 8.05 4.87v.5H19c1.66 0 3 1.34 3 3 0 1.13-.64 2.11-1.56 2.62l1.45 1.45C23.16 18.16 24 16.68 24 15c0-2.64-2.05-4.78-4.65-4.96zM3
+5.27l2.75 2.74C2.56 8.15 0 10.77 0 14c0 3.31 2.69 6 6 6h11.73l2 2L21 20.73 4.27 4 3 5.27zM7.73 10l8 8H6c-2.21 0-4-1.79-4-4s1.79-4
+4-4h1.73z"/></svg><h1>Can't reach YouTube Music</h1>
+<p>Check your internet connection.<br>Cadence keeps trying and carries on when it's back.</p>
+<a href="https://music.youtube.com/">Try now</a>
+<details><summary>Details</summary>%s</details></div></body>"""
+
+
+class Banner(QWidget):
+    """One line under the title bar: what went wrong, the button that fixes it, and a way to dismiss it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fn = None
+        self.icon = QLabel()
+        self.icon.setFixedSize(18, 18)
+        self.label = QLabel("")
+        self.label.setWordWrap(True)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.button = QPushButton("")
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.clicked.connect(self._act)
+        self.close_btn = IconButton("close", "Dismiss", 14, pad=14)
+        self.close_btn.clicked.connect(self.hide)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 7, 10, 8)
+        lay.setSpacing(10)
+        lay.addWidget(self.icon)
+        lay.addWidget(self.label, 1)
+        lay.addWidget(self.button)
+        lay.addWidget(self.close_btn)
+        self.hide()
+
+    def show_text(self, text, action="", fn=None):
+        self.icon.setPixmap(glyph_pixmap("info", self.palette().text().color(), 18, self.devicePixelRatioF()))
+        self.label.setText(text)
+        self._fn = fn
+        self.button.setText(action)
+        self.button.setVisible(bool(action))
+        self.setVisible(bool(text))
+
+    def _act(self):
+        self.hide()
+        if self._fn:
+            self._fn()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        text = self.palette().text().color()
+        p.fillRect(self.rect(), self.palette().window().color())
+        wash = QColor(text)
+        wash.setAlpha(20)
+        p.fillRect(self.rect(), wash)
+        wash.setAlpha(26)
+        p.fillRect(0, self.height() - 1, self.width(), 1, wash)
 
 
 class LoadBar(QWidget):
@@ -87,7 +147,6 @@ class MainWindow(QMainWindow):
         self.view.setZoomFactor(self.s["zoom"])
         self.lyrics = LyricsPanel(app.player)
         self.lyrics.set_accent(app.accent)
-        self.lyrics.openWebLyrics.connect(lambda: app.web_tab(1))
         self._slide = None
         self.split = QWidget()
         hb = QHBoxLayout(self.split)
@@ -95,17 +154,12 @@ class MainWindow(QMainWindow):
         hb.setSpacing(0)
         hb.addWidget(self.view, 1)
         hb.addWidget(self.lyrics, 0)
-        self.lyrics.setFixedWidth(400)
+        self.lyrics.setFixedWidth(LYRICS_W)
         self.lyrics.setVisible(False)
         self.loadbar = LoadBar(self.split)
 
         self.bar = PlayerBar(app.player)
-        self.banner = QLabel("")
-        self.banner.setWordWrap(True)
-        self.banner.setContentsMargins(14, 6, 14, 6)
-        self.banner.setStyleSheet("background: palette(highlight); color: palette(highlighted-text);")
-        self.banner.setTextFormat(Qt.TextFormat.PlainText)
-        self.banner.hide()
+        self.banner = Banner()
         self._banner_timer = QTimer(self)
         self._banner_timer.setSingleShot(True)
         self._banner_timer.timeout.connect(lambda: self.show_banner(""))
@@ -133,21 +187,21 @@ class MainWindow(QMainWindow):
         if self.csd:
             self._build_grips()
         self._sync_state()
+        # Without this the first button in the title bar would take the keyboard when the window opens.
+        self.view.setFocus()
 
     def _build_actions(self):
         a = self.app
-        self.menu_icon = themed("application-menu", "open-menu")
-        self.a_back = QAction(themed("go-previous"), "Back", self)
-        self.a_back.triggered.connect(self.view.back)
-        self.a_fwd = QAction(themed("go-next"), "Forward", self)
-        self.a_fwd.triggered.connect(self.view.forward)
-        self.a_reload = QAction(themed("view-refresh"), "Reload", self)
+        self.a_back = QAction("Back", self)
+        self.a_back.triggered.connect(lambda: a.web_history(-1))
+        self.a_fwd = QAction("Forward", self)
+        self.a_fwd.triggered.connect(lambda: a.web_history(1))
+        self.a_reload = QAction("Reload  (F5)", self)
         self.a_reload.triggered.connect(a.reload)
-        self.a_home = QAction(themed("go-home"), "Home", self)
-        self.a_home.triggered.connect(lambda: a.web_nav(0))
-        self.a_now = QAction(themed("view-media-track", "media-album-cover"), "Now playing", self)
+        self.a_now = QAction("Show or hide now playing", self)
+        self.a_now.setEnabled(False)
         self.a_now.triggered.connect(lambda: a.web_tab(None))
-        self.a_search = QAction(glyph_icon("search", self.palette().text().color(), 18), "Search (Ctrl+L)", self)
+        self.a_search = QAction("Search  (Ctrl+L)", self)
         self.a_search.triggered.connect(a.focus_search)
 
     def build_menu(self):
@@ -207,24 +261,35 @@ class MainWindow(QMainWindow):
         super().resizeEvent(e)
         self._place_grips()
         self.loadbar.setGeometry(0, 0, self.width(), 2)
+        sliding = self._slide is not None and self._slide.state() == QVariantAnimation.State.Running
+        if self.lyrics.isVisible() and not sliding:
+            self.lyrics.setFixedWidth(self._lyrics_width())
+
+    def _lyrics_width(self):
+        """In a small window the page needs the room more than the lyrics do."""
+        return max(300, min(LYRICS_W, int(self.width() * 0.38)))
 
     def _build_menu(self):
         a = self.app
         m = QMenu(self)
-        m.addAction(themed("window-pip-enter"), "Mini player\tCtrl+M", a.toggle_mini)
-        m.addAction(themed("view-media-lyrics"), "Lyrics panel\tCtrl+Shift+L", lambda: self.bar.lyrics_btn.toggle())
+        m.addAction(glyph_icon("pip"), "Mini player\tCtrl+M", a.toggle_mini)
+        m.addAction(glyph_icon("lyrics"), "Lyrics\tCtrl+Shift+L", lambda: self.bar.lyrics_btn.toggle())
         m.addMenu(make_sleep_menu(m, a.sleep))
         m.addSeparator()
-        zoom = m.addMenu("Zoom")
+        zoom = m.addMenu(glyph_icon("zoom"), "Zoom")
         zoom.addAction("Zoom in\tCtrl++", lambda: a.set_zoom(self.view.zoomFactor() + 0.1))
         zoom.addAction("Zoom out\tCtrl+-", lambda: a.set_zoom(self.view.zoomFactor() - 0.1))
-        zoom.addAction("Reset\tCtrl+0", lambda: a.set_zoom(1.0))
-        m.addAction(themed("view-fullscreen"), "Full screen\tF11", self.toggle_fullscreen)
+        zoom.addSeparator()
+        reset = zoom.addAction("", lambda: a.set_zoom(1.0))
+        zoom.aboutToShow.connect(lambda: (
+            reset.setText("Reset from %d %%\tCtrl+0" % round(self.view.zoomFactor() * 100)),
+            reset.setEnabled(abs(self.view.zoomFactor() - 1.0) > 0.005)))
+        m.addAction(glyph_icon("fullscreen"), "Full screen\tF11", self.toggle_fullscreen)
         m.addSeparator()
-        m.addAction(themed("configure"), "Settings…\tCtrl+,", a.open_settings)
-        m.addAction(themed("help-about"), "About Cadence", a.about)
+        m.addAction(glyph_icon("settings"), "Settings…\tCtrl+,", a.open_settings)
+        m.addAction(glyph_icon("info"), "About Cadence", a.about)
         m.addSeparator()
-        m.addAction(themed("application-exit"), "Quit\tCtrl+Q", a.quit)
+        m.addAction(glyph_icon("quit"), "Quit\tCtrl+Q", a.quit)
         return m
 
     def _build_shortcuts(self):
@@ -234,8 +299,8 @@ class MainWindow(QMainWindow):
             s.activated.connect(fn)
             return s
         a, p = self.app, self.app.player
-        sc("Alt+Left", self.view.back)
-        sc("Alt+Right", self.view.forward)
+        sc("Alt+Left", lambda: a.web_history(-1))
+        sc("Alt+Right", lambda: a.web_history(1))
         sc("F5", a.reload)
         sc("Ctrl+R", a.reload)
         sc("Ctrl+L", a.focus_search)
@@ -266,6 +331,7 @@ class MainWindow(QMainWindow):
         self.bar.lyricsToggled.connect(self.set_lyrics_visible)
         self.bar.sleepRequested.connect(self._sleep_popup)
         pg.urlChanged.connect(lambda *_: self._nav_state())
+        a.sleep.changed.connect(lambda: self.bar.set_sleep(a.sleep.active, a.sleep.describe()))
         pg.loadFinished.connect(lambda *_: self._nav_state())
         pg.fullScreenRequested.connect(self._fullscreen_request)
         pg.loadingChanged.connect(self._loading_changed)
@@ -283,20 +349,23 @@ class MainWindow(QMainWindow):
         h = self.app.page.history()
         self.a_back.setEnabled(h.canGoBack())
         self.a_fwd.setEnabled(h.canGoForward())
+        u = self.app.page.url()
+        first = u.path().strip("/").split("/")[0] if u.host() == "music.youtube.com" else None
+        self.titlebar.set_page({"": 0, "explore": 1, "library": 2}.get(first, -1))
 
     def _loading_changed(self, info):
         from PyQt6.QtWebEngineCore import QWebEngineLoadingInfo as L
         if info.status() == L.LoadStatus.LoadFailedStatus and info.errorDomain() in (
                 L.ErrorDomain.ConnectionErrorDomain, L.ErrorDomain.DnsErrorDomain, L.ErrorDomain.CertificateErrorDomain,
                 L.ErrorDomain.InternalErrorDomain) and info.errorCode() != -3:  # -3: replaced by a newer load
-            why = "Check your internet connection."
-            if info.errorString():
-                why += '<br><small>%s</small>' % html.escape(info.errorString())
-            self.app.page.setHtml(ERROR_HTML % why, QUrl("about:blank"))
+            self.app.page.setHtml(ERROR_HTML % (
+                html.escape(self.font().family(), quote=True), html.escape(info.errorString() or "No details")),
+                QUrl("about:blank"))
             self.app.load_failed(info.url())
 
     def _title(self):
         p = self.app.player
+        self.a_now.setEnabled(p.available)
         if p.available:
             t = "%s — %s" % (p.display_title, p.artist) if p.artist else p.display_title
             self.setWindowTitle(("▶ " if p.playing else "") + t)
@@ -311,15 +380,19 @@ class MainWindow(QMainWindow):
             self._sync_state()
 
     def _slide_lyrics(self, show):
-        want = 400
+        want = self._lyrics_width()
         cur = self.lyrics.width() if self.lyrics.isVisible() else 0
         if self._slide is not None:
             self._slide.stop()
         if show:
             self.lyrics.setFixedWidth(max(1, cur))
             self.lyrics.setVisible(True)
+        if not motion(260):
+            self.lyrics.setFixedWidth(want)
+            self.lyrics.setVisible(show)
+            return
         a = QVariantAnimation(self)
-        a.setDuration(360)
+        a.setDuration(motion(260))
         a.setEasingCurve(QEasingCurve.Type.OutCubic)
         a.setStartValue(float(cur))
         a.setEndValue(float(want if show else 0))
@@ -333,7 +406,7 @@ class MainWindow(QMainWindow):
         if self.isVisible():
             self._slide_lyrics(on)
         else:
-            self.lyrics.setFixedWidth(400)
+            self.lyrics.setFixedWidth(self._lyrics_width())
             self.lyrics.setVisible(on)
         if self.bar.lyrics_btn.isChecked() != on:
             self.bar.lyrics_btn.setChecked(on)
@@ -341,10 +414,9 @@ class MainWindow(QMainWindow):
         if on:
             self.app.fetch_lyrics()
 
-    def show_banner(self, text, ms=0):
+    def show_banner(self, text, ms=0, action="", fn=None):
         self._banner_timer.stop()
-        self.banner.setText(text)
-        self.banner.setVisible(bool(text))
+        self.banner.show_text(text, action, fn)
         if text and ms:
             self._banner_timer.start(ms)
 

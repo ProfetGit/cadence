@@ -2,15 +2,16 @@ import bisect
 import math
 import time
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
     QTextLayout, QTextOption,
 )
-from PyQt6.QtWidgets import QPushButton, QWidget
+from PyQt6.QtWidgets import QPushButton, QToolTip, QWidget
 
 from ..lyrics import LyricsResult
 from ..player import Player
+from .widgets import glyph_pixmap, ink, motion
 
 PAD = 28
 BASE_PX = 27
@@ -46,6 +47,8 @@ class LyricsPanel(QWidget):
     """Custom-painted lyrics: spring scroll, distance-based scale/fade, per-line karaoke sweep."""
 
     openWebLyrics = pyqtSignal()
+    retry = pyqtSignal()
+    openSettings = pyqtSignal()
     offsetChanged = pyqtSignal(float)
 
     def __init__(self, player: Player, compact=False, parent=None):
@@ -57,7 +60,8 @@ class LyricsPanel(QWidget):
         self._radius = 0
         self._user = 0.0
         self._hdr = {}
-        self._hdr_hover = False
+        self._hdr_hover = ""
+        self._still = motion(100) == 0
         self._lines = []
         self._times = []
         self._synced = False
@@ -83,10 +87,15 @@ class LyricsPanel(QWidget):
         self.setMouseTracking(True)
         self.setMinimumWidth(0)
 
-        self.web_btn = QPushButton("Open lyrics on YouTube Music", self)
-        self.web_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.web_btn = QPushButton("See YouTube Music's lyrics", self)
         self.web_btn.clicked.connect(self.openWebLyrics)
-        self.web_btn.hide()
+        self.act_btn = QPushButton("", self)
+        self.act_btn.clicked.connect(self._act)
+        self._action = ""
+        for b in (self.web_btn, self.act_btn):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setAutoDefault(False)
+            b.hide()
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -111,19 +120,30 @@ class LyricsPanel(QWidget):
     def set_loading(self):
         self._clear()
         self._state = "loading"
-        self.web_btn.hide()
+        self._hide_buttons()
         self._kick()
 
-    def set_message(self, text, button=False):
+    def set_message(self, text, button=False, action=""):
+        """`button` offers YouTube Music's own lyrics; `action` is "retry" or "settings"."""
         self._clear()
         self._state = "message"
         self._message = text
+        self._action = action
+        self.act_btn.setText({"retry": "Try again", "settings": "Open settings"}.get(action, ""))
+        self.act_btn.setVisible(bool(action))
         self.web_btn.setVisible(button)
         self._place_button()
         self._kick()
 
+    def _act(self):
+        (self.retry if self._action == "retry" else self.openSettings).emit()
+
+    def _hide_buttons(self):
+        self.web_btn.hide()
+        self.act_btn.hide()
+
     def set_offline(self):
-        self.set_message("Couldn't reach the lyrics service.", True)
+        self.set_message("Couldn't reach the lyrics service.", True, "retry")
 
     def set_result(self, res: LyricsResult | None):
         if res is None:
@@ -164,7 +184,7 @@ class LyricsPanel(QWidget):
         self._clear()
         self._state = "lyrics"
         self._synced = synced
-        self.web_btn.hide()
+        self._hide_buttons()
         self._lines = [_Line(x, t) for t, x in items]
         self._times = [ln.t for ln in self._lines] if synced else []
         self._layout_w = 0
@@ -205,8 +225,12 @@ class LyricsPanel(QWidget):
         self._kick()
 
     def _place_button(self):
-        s = self.web_btn.sizeHint()
-        self.web_btn.move((self.width() - s.width()) // 2, int(self.height() * 0.5) + 28)
+        y = int(self.height() * 0.5) + 30
+        for b in (self.act_btn, self.web_btn):
+            if not b.isHidden():
+                b.adjustSize()
+                b.move((self.width() - b.width()) // 2, y)
+                y += b.height() + 8
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -236,12 +260,12 @@ class LyricsPanel(QWidget):
         e.accept()
 
     def mouseMoveEvent(self, e):
-        hov = e.position().y() < 44 and bool(self._hdr)
+        hov = next((k for k, r in self._hdr.items() if r.contains(e.position())), "")
         if hov != self._hdr_hover:
             self._hdr_hover = hov
             self.update()
         h = -1
-        if self._synced:
+        if self._synced and e.position().y() >= 44:
             y = e.position().y()
             for top, bottom, i in self._hit:
                 if top <= y <= bottom:
@@ -249,12 +273,26 @@ class LyricsPanel(QWidget):
                     break
         if h != self._hover:
             self._hover = h
-            self.setCursor(Qt.CursorShape.PointingHandCursor if h >= 0 else Qt.CursorShape.ArrowCursor)
             self._kick()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if h >= 0 or hov else Qt.CursorShape.ArrowCursor)
 
     def leaveEvent(self, e):
         self._hover = -1
+        self._hdr_hover = ""
+        self.update()
         self._kick()
+
+    def event(self, e):
+        if e.type() == QEvent.Type.ToolTip:
+            tip = {"minus": "Show lyrics later", "plus": "Show lyrics earlier",
+                   "val": "Back to normal timing" if self._user else "Lyrics out of step? Adjust the timing with − and +",
+                   }.get(next((k for k, r in self._hdr.items() if r.contains(QPointF(e.pos()))), ""))
+            if tip:
+                QToolTip.showText(e.globalPos(), tip, self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(e)
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and e.position().y() < 44 and self._hdr:
@@ -283,6 +321,8 @@ class LyricsPanel(QWidget):
 
     def _step(self, now, dt):
         moving = False
+        if self._still:
+            dt = 10.0
         if self._bg_fade < 1.0:
             self._bg_fade = min(1.0, self._bg_fade + dt / 0.8)
             moving = True
@@ -303,9 +343,9 @@ class LyricsPanel(QWidget):
                 if d == 0:
                     ts, ta = 1.0, 1.0
                 elif d < 0:
-                    ts, ta = INACTIVE_SCALE, max(0.16, 0.40 - 0.07 * (-d - 1))
+                    ts, ta = INACTIVE_SCALE, max(0.26, 0.48 - 0.06 * (-d - 1))
                 else:
-                    ts, ta = INACTIVE_SCALE, max(0.14, 0.52 - 0.10 * (d - 1))
+                    ts, ta = INACTIVE_SCALE, max(0.30, 0.66 - 0.09 * (d - 1))
                 if i == self._hover and d != 0:
                     ta = max(ta, 0.85)
             else:
@@ -419,7 +459,7 @@ class LyricsPanel(QWidget):
             bottom = top + ln.h * ln.scale
             if bottom < -40 or top > H + 40:
                 continue
-            enter = _ease((age - min(i, 14) * 0.04) / 0.55)
+            enter = 1.0 if self._still else _ease((age - min(i, 14) * 0.025) / 0.35)
             if enter <= 0.0:
                 continue
             slide = (1.0 - enter) * 26
@@ -441,9 +481,10 @@ class LyricsPanel(QWidget):
         q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
         mask = QLinearGradient(0, 0, 0, H)
         mask.setColorAt(0.0, QColor(0, 0, 0, 0))
-        mask.setColorAt(min(0.1, 54.0 / H), QColor(0, 0, 0, 0))
-        mask.setColorAt(min(0.25, 140.0 / H), QColor(0, 0, 0, 255))
-        mask.setColorAt(max(0.78, 1 - 90.0 / H), QColor(0, 0, 0, 255))
+        clear, full = (40.0, 84.0) if self._compact else (54.0, 140.0)
+        mask.setColorAt(min(0.3, clear / max(1, H)), QColor(0, 0, 0, 0))
+        mask.setColorAt(min(0.5, full / max(1, H)), QColor(0, 0, 0, 255))
+        mask.setColorAt(max(0.78, 1 - 90.0 / max(1, H)), QColor(0, 0, 0, 255))
         mask.setColorAt(1.0, QColor(0, 0, 0, 0))
         q.fillRect(0, 0, W, H, mask)
         q.end()
@@ -494,7 +535,7 @@ class LyricsPanel(QWidget):
         now = time.monotonic()
         widths = (0.82, 0.58, 0.9, 0.66, 0.76, 0.5, 0.86)
         x0, bw = self._pad, W - 2 * self._pad
-        sweep = (now * 0.8) % 1.8 - 0.4
+        sweep = 0.5 if self._still else (now * 0.8) % 1.8 - 0.4
         for i, f in enumerate(widths):
             r = QRectF(x0, H * 0.22 + i * 46, bw * f, 24)
             c = QColor(text)
@@ -517,8 +558,12 @@ class LyricsPanel(QWidget):
             p.restore()
 
     def _paint_message(self, p, W, H, text):
+        s = 32
+        p.setOpacity(0.4)
+        p.drawPixmap(QPointF((W - s) / 2, H * 0.5 - 52), glyph_pixmap("lyrics", text, s, self.devicePixelRatioF()))
+        p.setOpacity(1.0)
         c = QColor(text)
-        c.setAlphaF(0.6)
+        c.setAlphaF(0.78)
         p.setPen(c)
         f = QFont(self.font())
         f.setPixelSize(15)
@@ -528,32 +573,33 @@ class LyricsPanel(QWidget):
 
     def _paint_header(self, p, W, text):
         f = QFont(self.font())
-        f.setPixelSize(10)
-        f.setWeight(QFont.Weight.Bold)
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.2)
+        f.setPixelSize(12)
+        f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
         c = QColor(text)
-        c.setAlphaF(0.5)
+        c.setAlphaF(0.72)
         p.setPen(c)
-        rect = QRectF(self._pad, 14, W - 2 * self._pad, 18)
-        p.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "LYRICS")
+        p.drawText(QRectF(self._pad, 10, W - 2 * self._pad, 26),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Lyrics")
         self._hdr = {}
         if not (self._synced and self._state == "lyrics"):
             return
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.4)
-        p.setFont(f)
-        right = W - self._pad
-        a = 0.85 if self._hdr_hover else 0.30
-        val = "%+.1fs" % self._user if abs(self._user) > 0.001 else "SYNC"
-        vw, bw = 46.0, 20.0
-        plus = QRectF(right - bw, 14, bw, 18)
-        valr = QRectF(plus.left() - vw, 14, vw, 18)
-        minus = QRectF(valr.left() - bw, 14, bw, 18)
+        shifted = abs(self._user) > 0.001
+        val = "%+.1f s" % self._user if shifted else "Timing"
+        vw, bw = 56.0, 26.0
+        plus = QRectF(W - self._pad - bw + 8, 10, bw, 26)
+        valr = QRectF(plus.left() - vw, 10, vw, 26)
+        minus = QRectF(valr.left() - bw, 10, bw, 26)
         self._hdr = {"plus": plus, "val": valr, "minus": minus}
-        c.setAlphaF(a)
-        p.setPen(c)
-        p.drawText(minus, Qt.AlignmentFlag.AlignCenter, "−")
-        p.drawText(plus, Qt.AlignmentFlag.AlignCenter, "+")
-        c.setAlphaF(a if abs(self._user) > 0.001 else a * 0.8)
-        p.setPen(c)
-        p.drawText(valr, Qt.AlignmentFlag.AlignCenter, val)
+        for key, r, label in (("minus", minus, "−"), ("val", valr, val), ("plus", plus, "+")):
+            hot = self._hdr_hover == key
+            if hot:
+                bg = QColor(text)
+                bg.setAlphaF(0.12)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(bg)
+                p.drawRoundedRect(r, 7, 7)
+            c = ink(self._accent, self) if key == "val" and shifted else QColor(text)
+            c.setAlphaF(1.0 if hot or (key == "val" and shifted) else 0.62)
+            p.setPen(c)
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, label)

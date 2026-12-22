@@ -284,12 +284,42 @@
     dislike: function () { const m = mini(); if (m && !bar()) { click(m.dislike); return; } const r = $('#like-button-renderer', bar()); const b = r && $$('button', r); if (b && b[1]) b[1].click(); },
     shuffle: function () { const m = mini(); if (m && !bar()) click(m.shuffle); else click($('.shuffle', bar())); },
     repeat: function () { const m = mini(); if (m && !bar()) click(m.repeat); else click($('.repeat', bar())); },
-    nav: function (i) { const e = $$('ytmusic-guide-entry-renderer')[i]; if (e) e.click(); },
-    focusSearch: function () { const i = $('ytmusic-search-box input'); if (i) { i.focus(); i.select(); } },
+    nav: function (i) {
+      const want = ['FEmusic_home', 'FEmusic_explore', 'FEmusic_library_landing'][i];
+      const all = $$('ytmusic-guide-entry-renderer');
+      const e = all.find(function (g) {
+        const ep = g.data && g.data.navigationEndpoint;
+        return ep && ep.browseEndpoint && ep.browseEndpoint.browseId === want;
+      }) || all[i];
+      if (e) e.click();
+      else location.href = ['/', '/explore', '/library'][i];
+    },
+    focusSearch: function () {
+      // On a narrow page the box is folded into an icon that has to be pressed first. Once open, that same icon means "back".
+      let tries = 0, pressed = false;
+      (function go() {
+        const i = $('ytmusic-search-box input');
+        if (i && i.offsetWidth) { i.focus(); i.select(); return; }
+        const b = $('ytmusic-search-box');
+        if (b && !pressed && !b.hasAttribute('opened')) pressed = click($('.search-button', b));
+        if (++tries < 20) setTimeout(go, 60);
+      })();
+    },
     playerPage: function (tab) {
-      const pp = $('ytmusic-player-page');
-      const open = pp && pp.hasAttribute('player-page-open') || (bar() && bar().hasAttribute('player-page-open'));
-      if (!open) {
+      const isOpen = function () {
+        const pp = $('ytmusic-player-page');
+        return !!(pp && pp.hasAttribute('player-page-open') || (bar() && bar().hasAttribute('player-page-open')));
+      };
+      const open = isOpen();
+      if (open && typeof tab !== 'number') {
+        // Pressed again: put the player away. YouTube has two layouts and not both have a button for it.
+        click($('ytmusic-player-page .player-minimize-button') || (bar() && $('.toggle-player-page-button', bar())));
+        setTimeout(function () {
+          if (!isOpen()) return;
+          if (history.length > 1) history.back();
+          else cmds.nav(0);
+        }, 500);
+      } else if (!open) {
         const t = $('ytmusic-miniplayer ytmusic-track-info') || $('ytmusic-miniplayer [class*=LeftSection]');
         if (t) t.click();
         else click($('.toggle-player-page-button', bar()) || $('.middle-controls', bar()) || $('.content-info-wrapper', bar()));

@@ -155,6 +155,7 @@ python3 tests/smoke.py        # headless: settings, player model, JS bridge agai
 python3 tests/test_mpris.py   # MPRIS service over the session bus
 dbus-run-session -- python3 tests/test_launch.py  # starting twice, reopening, logout, a frozen instance
 dbus-run-session -- python3 tests/test_edges.py   # hidden start, offline, crashes, gapless audio, odd data
+dbus-run-session -- python3 tests/test_ui.py      # small windows, ads, keyboard, title bar buttons, settings
 ```
 
 `packaging/build-all.sh` builds every release artifact into `dist/` (tarball, wheel, Arch package, `.deb`, Flatpak

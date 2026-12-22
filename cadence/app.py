@@ -216,6 +216,9 @@ class CadenceApp(QObject):
         self.lyrics.loading.connect(lambda vid: [v.set_loading() for v in self._lyric_views()])
         for v in self._lyric_views():
             v.offsetChanged.connect(self._lyric_offset_changed)
+            v.openWebLyrics.connect(self._web_lyrics)
+            v.retry.connect(self.fetch_lyrics)
+            v.openSettings.connect(self.open_settings)
         self.lyrics.loaded.connect(self._lyrics_loaded)
         self.settings.changed.connect(self._setting_changed)
         self._bridge_timer = QTimer(self)
@@ -225,7 +228,7 @@ class CadenceApp(QObject):
         self.bridge.connectedChanged.connect(self._bridge_connected)
         self.bridge.userInput.connect(self._end_launch_guard)
         self.bridge.stalled.connect(lambda: self.window.show_banner(
-            "YouTube Music stopped responding. Press F5 to reload it."))
+            "YouTube Music stopped responding.", action="Reload", fn=self.reload))
         self._lyrics_timer = QTimer(self)
         self._lyrics_timer.setSingleShot(True)
         self._lyrics_timer.setInterval(5000)
@@ -297,8 +300,8 @@ class CadenceApp(QObject):
     def _bridge_timeout(self):
         if self.page.url().host() == "music.youtube.com" and not self.bridge._connected:
             self.window.show_banner(
-                "Cadence can't see the YouTube Music player. The page may have changed; the bottom bar, "
-                "media keys and widgets won't respond until it does. Check the log for details.")
+                "Cadence can't connect to the player on this page, so the bottom bar and media keys won't work. "
+                "Reloading usually fixes it.", action="Reload", fn=self.reload)
             log.warning("bridge never connected on %s", self.page.url().toString())
 
     def _render_died(self, status, code):
@@ -309,7 +312,8 @@ class CadenceApp(QObject):
         now = time.monotonic()
         self._crashes = [t for t in self._crashes if now - t < 120] + [now]
         if len(self._crashes) > 3:
-            self.window.show_banner("YouTube Music keeps crashing. Press F5 to try again, or restart Cadence.")
+            self.window.show_banner("YouTube Music keeps crashing. If trying again doesn't help, restart Cadence.",
+                                    action="Try again", fn=self.reload)
             return
         QTimer.singleShot(600 * len(self._crashes), self.reload)
 
@@ -447,7 +451,7 @@ class CadenceApp(QObject):
         self._lyrics_timer.stop()
         if not self.settings["lyrics_enabled"]:
             for v in self._lyric_views():
-                v.set_message("Lyrics are turned off in Settings.")
+                v.set_message("Lyrics are turned off.", action="settings")
             return
         if p.is_ad or not p.available:
             self.lyrics.cancel()
@@ -479,8 +483,22 @@ class CadenceApp(QObject):
         else:
             self.bridge.run("nav", index)
 
+    def web_history(self, step):
+        """Chromium's own Back skips pages that weren't opened by a click inside the page, such as those from our
+        Home, Explore and Library buttons. The page's history has them all."""
+        if self.page.url().host():
+            self.bridge.eval("history.go(%d)" % step)
+        elif step < 0:
+            self.window.view.back()
+        else:
+            self.window.view.forward()
+
     def web_tab(self, tab):
         self.bridge.run("playerPage", tab)
+
+    def _web_lyrics(self):
+        self.show_window()
+        self.web_tab(1)
 
     def focus_search(self):
         self.show_window()
